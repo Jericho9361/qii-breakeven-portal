@@ -1,0 +1,45 @@
+rules_version = '2';
+// QII Breakeven Portal — Firestore security rules
+//   superadmin : everything, incl. creating accounts
+//   overall    : all stores + Salaries Master + Standards
+//   user       : (account holder) only stores where their uid is in `members`
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn()  { return request.auth != null; }
+    function me()        { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function hasProfile(){ return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function active()    { return hasProfile() && me().active != false; }
+    function role()      { return me().role; }
+    function isSuper()   { return active() && role() == 'superadmin'; }
+    function isAdmin()   { return active() && (role() == 'superadmin' || role() == 'overall'); }
+    // FIRST LOGIN BOOTSTRAP — must match SUPERADMIN_EMAIL in public/js/config.js
+    function isBootstrap() { return signedIn() && request.auth.token.email == 'russell.garcia@tobys.com'; }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isSuper()
+        || (isBootstrap() && request.auth.uid == uid && request.resource.data.role == 'superadmin');
+      allow update: if isSuper();
+      allow delete: if isSuper();
+    }
+
+    match /settings/{doc} {
+      allow read: if active();
+      allow write: if isAdmin();          // Salaries Master & Standards: Overall / Super Admin only
+    }
+
+    match /stores/{id} {
+      function member() { return request.auth.uid in resource.data.members; }
+      allow read: if isAdmin() || (active() && member());
+      allow create: if isAdmin()
+        || (active() && request.auth.uid in request.resource.data.members);
+      // account holders may edit inputs but cannot change access list or store type
+      allow update: if isAdmin()
+        || (active() && member()
+            && request.resource.data.members == resource.data.members
+            && request.resource.data.type == resource.data.type);
+      allow delete: if isSuper();
+    }
+  }
+}
